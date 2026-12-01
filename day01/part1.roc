@@ -1,43 +1,24 @@
 import "input.txt" as input : Str
 
 main! = |_args| {
-	# TODO: How do I make this lazy
-	# Get rid of the trailing whitespace
-	nums = input.trim_end().split_on("\n").map_try(U64.from_str) ?? crash "I don't think there should be bad numbers"
-	counts = List.fold(
-		nums,
-		Dict.empty(),
-		|dict, num| {
-			Dict.update(
-				dict,
-				num,
-				|slot| match slot {
-					Err(Missing) => Ok(1.U64)
-					Ok(v) => Ok(v + 1)
-				},
-			)
-		},
-	)
+	nums = input
+		.trim_end()
+		.split_on("\n")
+		.map_try(U64.from_str) ?? crash "malformatted input"
 
-	num_values = 3
-	biggest_nums = Dict.fold(
-		counts,
-		[],
-		|biggest, num, cnt| {
-			# Check out the smallest element
-			match biggest.get(num_values - 1) {
-				Err(OutOfBounds) => biggest.append((num, cnt))
-				Ok((_n, c)) => if c < cnt {
-					(biggest.replace(num_values - 1, (num, cnt)) ?? crash "just checked").list
-				} else {
-					biggest
-				}
-			}
-				|> List.sort_by_reversed(|(_n, c)| c)
-		},
-	)
+	# The formatter desparately wants to put args on different lines, but it's so ugly...
+	counts = nums.fold(Dict.empty(), |dict, num| {
+		dict.update(num, |count| Ok((count ?? 0.U64) + 1))
+	})
 
-	answer = biggest_nums.fold(1, |acc, (num, _cnt)| acc * num)
+	top3 = counts.fold([], |freq, num, cnt| {
+		freq.append((num, cnt))
+			.sort_by_reversed(|(_n, c)| c)
+			.take_first(3)
+	})
+
+	answer = top3.fold(1, |acc, (num, _cnt)| acc * num)
 	echo!(answer.to_str())
+
 	Ok({})
 }
