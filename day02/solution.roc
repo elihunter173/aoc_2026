@@ -24,45 +24,45 @@ distance_between = |offset, next_offset| {
 
 part1 : Str -> U64
 part1 = |program| {
-	program.iter_utf8().fold(
+	program.iter_utf8().map(offset_of).fold(
 		{ offset: 0, traveled: 0.U64 },
-		|robot, c| {
-			next_offset = offset_of(c)
+		|robot, next_offset| {
 			distance = distance_between(robot.offset, next_offset)
-			{ offset: next_offset, traveled: robot.traveled + distance.to_u64() }
+			{ offset: next_offset, traveled: robot.traveled + distance }
 		},
-	)
-		.traveled
-}
-
-pluck_color = |cnt_program, offset| {
-	for i in (1..=6).iter_rev() {
-		next_offset = (offset + i) % 6
-		match cnt_program.get(next_offset) {
-			Ok(cnt) => return (cnt_program.remove(next_offset), next_offset, cnt)
-			Err(KeyNotFound) => {}
-		}
-	}
-	crash "cannot call with empty program"
+	).traveled
 }
 
 # So the trick with this part is in the rearranged program, each color will
-# always appear in a single bunch. And then you always take the next biggest
-# one you can, which is just starting from your index and then going back.
+# always appear in a single bunch and exactly in the order rvbgyo. This is
+# because you start from r, so if there's an r it's handled and no other color
+# will travel to it. Otherwise you go to v and so on.
+#
+# XXX: I'm pretty sure there's an even more clever solution. Along the lines of
+# program.len() * 6 - number of times a unique non-r characters appear.
 part2 : Str -> U64
 part2 = |program| {
 	# Let's just simplify the program into a bunch of counts
-	var $cnt_program = program.iter_utf8().fold(Dict.empty(), |dict, c| dict.update(offset_of(c), |cnt| Ok((cnt ?? 0.U64) + 1)))
+	counts = program.iter_utf8().map(offset_of).fold(
+		Dict.empty(),
+		|dict, next_offset| {
+			dict.update(next_offset, |cnt| Ok((cnt ?? 0.U64) + 1))
+		},
+	)
 
-	var $robot = { offset: 0, traveled: 0.U64 }
-	while !$cnt_program.is_empty() {
-		($cnt_program, next_offset, cnt) = pluck_color($cnt_program, $robot.offset)
-		# Travel to the color, and then to itself cnt - 1 times
-		distance = distance_between($robot.offset, next_offset) + 6 * (cnt - 1)
-		$robot = { offset: next_offset, traveled: $robot.traveled + distance.to_u64() }
-	}
-
-	$robot.traveled
+	[0, 5, 4, 3, 2, 1].iter().fold(
+		{ offset: 0, traveled: 0.U64 },
+		|robot, next_offset| {
+			match counts.get(next_offset) {
+				Ok(cnt) => {
+					# Travel to the color, and then to itselt cnt - 1 times
+					distance = distance_between(robot.offset, next_offset) + 6 * (cnt - 1)
+					{ offset: next_offset, traveled: robot.traveled + distance }
+				}
+				Err(KeyNotFound) => robot
+			}
+		},
+	).traveled
 }
 
 main! = |_args| {
