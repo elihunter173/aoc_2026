@@ -5,44 +5,26 @@ import pf.Stdout
 
 find_instructions : List(U8) -> List(U8)
 find_instructions = |barcode| {
-	for instruction_len in 1..=barcode.len() {
-		var $instructions = List.repeat('?', instruction_len)
-		var $success = True
-		for (i, c) in barcode.iter().with_index() {
-			idx = i % $instructions.len()
-			inst = $instructions.get(idx) ?? crash "invalid index"
-			match (inst, c) {
-				('?', _) => {
-					$instructions = $instructions.set(idx, c) ?? crash "invalid index"
-				}
-				(_, '?') => {}
-				(a, b) => {
-					if a != b {
-						$success = False
-						break
-					}
-				}
+	for n in 1..<barcode.len() {
+		result = barcode.fold_with_index_until(List.repeat('?', n), |tape, c, i| {
+			match tape.get(i % n) ?? crash "out of bounds" {
+				'?' => Continue(tape.set(i % n, c) ?? crash "out of bounds")
+				t if t == c or c == '?' => Continue(tape)
+				_ => Break([])
 			}
-		}
-		if $success {
-			return $instructions
+		})
+		if result != [] {
+			return result
 		}
 	}
-	crash "unreachable"
+	barcode
 }
 
 part1 : Str -> U64
-part1 = |input| {
-	input.split_on("\n")
-		.map(|line| find_instructions(line.to_utf8()).len())
-		.sum()
-}
+part1 = |input| input.split_on("\n").map(|line| find_instructions(line.to_utf8()).len()).sum()
 
 part2 : Str -> U64
-part2 = |input| {
-	cleaned = Str.join_with(input.split_on("\n"), "")
-	find_instructions(cleaned.to_utf8()).len()
-}
+part2 = |input| find_instructions(input.to_utf8().drop_if(|c| c == '\n')).len()
 
 main! = |_args| {
 	input = Path.read_utf8!("input.txt")?
