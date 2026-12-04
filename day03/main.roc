@@ -9,28 +9,18 @@ Pos : { x : I64, y : I64 }
 Field := { height : I64, width : I64, trees : Set(Pos) }.{
 	parse : Str -> Field
 	parse = |input| {
-		input
-			.split_on("\n")
-			.fold_with_index(
-				{ width: 0, height: 0, trees: Set.empty() },
-				|field, line, row| {
-					y = row.to_i64_try() ?? crash "x overflow"
-					trees = line.iter_utf8().with_index().fold(
-						field.trees,
-						|set, (column, c)| {
-							x = column.to_i64_try() ?? crash "x overflow"
-							match c {
-								'#' => set.insert({ x, y })
-								'.' => set
-								_ => crash "malformed input"
-							}
-						},
-					)
-					width = field.width.max(line.count_utf8_bytes().to_i64_try() ?? crash "overflow")
-					height = y + 1
-					{ width, height, trees }
-				},
-			)
+		lines = input.split_on("\n")
+		trees = lines.fold_with_index(Set.empty(), |set, line, y| {
+			line.to_utf8().fold_with_index(set, |acc, c, x| {
+				match c {
+					'#' => acc.insert({ x: x.to_i64_wrap(), y: y.to_i64_wrap() })
+					_ => acc
+				}
+			})
+		})
+		width = (lines.first() ?? "").count_utf8_bytes().to_i64_wrap()
+		height = lines.len().to_i64_wrap()
+		{ width, height, trees }
 	}
 }
 
