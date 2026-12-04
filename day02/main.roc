@@ -1,4 +1,7 @@
-import "input.txt" as input : Str
+app [main!] { pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst" }
+
+import pf.Path
+import pf.Stdout
 
 offset_of : U8 -> U8
 offset_of = |c| {
@@ -66,9 +69,9 @@ part2 = |program| {
 }
 
 main! = |_args| {
-	echo!("Part 1: ${part1(input).to_str()}\n")
-	echo!("Part 2: ${part2(input).to_str()}\n")
-
+	input = Path.read_utf8!("input.txt")?
+	Stdout.line!("Part 1: ${part1(input).to_str()}")?
+	Stdout.line!("Part 2: ${part2(input).to_str()}")?
 	Ok({})
 }
 

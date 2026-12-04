@@ -1,5 +1,7 @@
-import "input.txt" as input : Str
-import "sample.txt" as sample : Str
+app [main!] { pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst" }
+
+import pf.Path
+import pf.Stdout
 
 Desire : [Most, Least]
 
@@ -34,13 +36,13 @@ part1 = |contents| extreme(contents, 3, Most)
 part2 = |contents| extreme(contents, 3, Least)
 
 main! = |_args| {
-	echo!("Part 1: ${part1(input).to_str()}\n")
-	echo!("Part 2: ${part2(input).to_str()}\n")
+	input = Path.read_utf8!("input.txt")?
+	Stdout.line!("Part 1: ${part1(input).to_str()}")?
+	Stdout.line!("Part 2: ${part2(input).to_str()}")?
 	Ok({})
 }
 
-expect part1(sample) == 186276
-expect part1(input) == 261880080
+import "sample.txt" as sample : Str
 
+expect part1(sample) == 186276
 expect part2(sample) == 193050
-expect part2(sample) == 80366627

@@ -62,7 +62,6 @@ main! = |_args| {
 	input = Path.read_utf8!("input.txt")?
 	Stdout.line!("Part 1: ${part1(input).to_str()}")?
 	Stdout.line!("Part 2: ${part2(input).to_str()}")?
-
 	Ok({})
 }
 
