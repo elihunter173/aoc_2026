@@ -10,40 +10,17 @@ main! = |_args| {
 	Ok({})
 }
 
-part1 = |input| {
+part1 = |input| solve(input, 3)
+
+part2 = |input| solve(input, 1_000_000)
+
+solve = |input, limit| {
 	buttons = Button.parse(input)
-	possible_values = explore_values(buttons, Limited({ presses: 3 }), "0", Dict.empty())
-	possible_values.keys().map(to_num).sum()
+	possible_values = explore_values(buttons, limit)
+	possible_values.iter().map(to_num).sum()
 }
 
-part2 = |input| {
-	buttons = Button.parse(input)
-	possible_values = explore_values(buttons, Unlimited, "0", Dict.empty())
-	possible_values.keys().map(to_num).sum()
-}
-
-to_num = |s| {
-	I64.from_str(s) ?? 0
-}
-
-from_num = |x| {
-	I64.to_str(x)
-}
-
-to_octal = |num| {
-	rec = |n, acc| {
-		if n == 0 {
-			acc
-		} else {
-			rec(n / 8, Str.concat((n % 8).to_str(), acc))
-		}
-	}
-	if num == 0 {
-		"0"
-	} else {
-		rec(num, "")
-	}
-}
+max_digits = 4
 
 Button := [
 	Backspace,
@@ -71,50 +48,65 @@ Button := [
 	apply : Button, Str -> Str
 	apply = |button, s| {
 		next_value = match button {
-			Backspace => if s.count_utf8_bytes() <= 1 {
-				"0"
-			} else {
-				s.drop_last_bytes(1) ?? crash "ascii digits"
-			}
+			Backspace if s.count_utf8_bytes() <= 1 => "0"
+			Backspace => s.drop_last_bytes(1) ?? crash "ascii digits are all one byte"
 			ToOctal => to_octal(to_num(s))
 			Multiply(a) => from_num(to_num(s) * a)
 			Divide(a) => from_num(to_num(s) / a)
 			Rewrite({ from, to }) => s.replace_each(from, to)
-			Append(a) => if s == "0" {
-				a
-			} else {
-				Str.concat(s, a)
-			}
+			Append(a) if s == "0" => a
+			Append(a) => Str.concat(s, a)
 		}
-		if next_value.count_utf8_bytes() > 4 {
-			s
-		} else {
+		if next_value.count_utf8_bytes() <= max_digits {
 			next_value
+		} else {
+			s
 		}
 	}
 }
 
-explore_values = |buttons, limit, value, explored| {
-	if limit == Limited({ presses: 0 }) {
-		return explored
-	}
+# Tiny Button helpers
+to_num = |s| I64.from_str(s) ?? crash "invalid number: ${Str.inspect(s)}"
 
-	next_limit = match limit {
-		Limited({ presses }) => Limited({ presses: presses - 1 })
-		Unlimited => Unlimited
-	}
+from_num = |x| I64.to_str(x)
 
-	buttons.fold(
-		explored,
-		|found, btn| {
+# I can't believe the stdlib doesn't include any number formatting
+to_octal = |num| {
+	rec = |n, acc| {
+		if n == 0 {
+			acc
+		} else {
+			rec(n / 8, Str.concat((n % 8).to_str(), acc))
+		}
+	}
+	if num == 0 {
+		"0"
+	} else {
+		rec(num, "")
+	}
+}
+
+explore_values : List(Button), U64 -> Set(Str)
+explore_values = |buttons, limit| {
+	var $found = Set.empty()
+	var $queue = [{ value: "0", pressed: 0 }]
+
+	while True {
+		{ value, pressed } = match $queue.first() {
+			Ok(first) => first
+			Err(ListWasEmpty) => break
+		}
+		$queue = $queue.drop_first(1)
+		$found = $found.insert(value)
+		for btn in buttons {
 			next_value = btn.apply(value)
-			match found.get(next_value) {
-				Err(KeyNotFound) => explore_values(buttons, next_limit, next_value, found.insert(next_value, [next_limit]))
-				Ok(limits) if !limits.contains(next_limit) => explore_values(buttons, next_limit, next_value, found.insert(next_value, limits.append(next_limit)))
-				Ok(_) => found
+			if !$found.contains(next_value) and pressed + 1 < limit {
+				$queue = $queue.append({ value: next_value, pressed: pressed + 1 })
 			}
-		},
-	)
+		}
+	}
+
+	$found
 }
 
 expect part1("[9] [*9] [/2] [1->9] [oct] [bksp]") == 4268
