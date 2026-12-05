@@ -6,16 +6,19 @@ import pf.Stdout
 main! = |_args| {
 	input = Path.read_utf8!("input.txt")?
 	Stdout.line!("Part 1: ${part1(input).to_str()}")?
-	# Stdout.line!("Part 2: ${part2(input).to_str()}")?
+	Stdout.line!("Part 2: ${part2(input).to_str()}")?
 	Ok({})
 }
 
 part1 = |input| {
 	buttons = Button.parse(input)
-	possible_values = explore_values(buttons, 3, [], Dict.empty())
-	for entry in possible_values.to_list().sort_by(|(k, _)| to_num(k)) {
-		dbg entry
-	}
+	possible_values = explore_values(buttons, Limited({ presses: 3 }), "0", Dict.empty())
+	possible_values.keys().map(to_num).sum()
+}
+
+part2 = |input| {
+	buttons = Button.parse(input)
+	possible_values = explore_values(buttons, Unlimited, "0", Dict.empty())
 	possible_values.keys().map(to_num).sum()
 }
 
@@ -67,7 +70,7 @@ Button := [
 
 	apply : Button, Str -> Str
 	apply = |button, s| {
-		match button {
+		next_value = match button {
 			Backspace => if s.count_utf8_bytes() <= 1 {
 				"0"
 			} else {
@@ -83,35 +86,36 @@ Button := [
 				Str.concat(s, a)
 			}
 		}
+		if next_value.count_utf8_bytes() > 4 {
+			s
+		} else {
+			next_value
+		}
 	}
 }
 
-explore_values = |buttons, num_presses, pressed, found| {
-	if num_presses == 0 {
-		found
-	} else {
-		buttons.fold(
-			found,
-			|set, btn| {
-				next = pressed.append(btn)
-				next_value = List.fold(next, "0", |s, b| Button.apply(b, s))
-				new = Dict.update(
-					set,
-					next_value,
-					|v| Ok(List.append(v ?? [], next)),
-				)
-				explore_values(buttons, num_presses - 1, next, new)
-			},
-		)
+explore_values = |buttons, limit, value, explored| {
+	if limit == Limited({ presses: 0 }) {
+		return explored
 	}
+
+	next_limit = match limit {
+		Limited({ presses }) => Limited({ presses: presses - 1 })
+		Unlimited => Unlimited
+	}
+
+	buttons.fold(
+		explored,
+		|found, btn| {
+			next_value = btn.apply(value)
+			match found.get(next_value) {
+				Err(KeyNotFound) => explore_values(buttons, next_limit, next_value, found.insert(next_value, [next_limit]))
+				Ok(limits) if !limits.contains(next_limit) => explore_values(buttons, next_limit, next_value, found.insert(next_value, limits.append(next_limit)))
+				Ok(_) => found
+			}
+		},
+	)
 }
 
-test1 = |input, expected| {
-	answer = part1(input)
-	answer == expected
-}
-
-expect test1("[9] [*9] [/2] [1->9] [oct] [bksp]", 4268)
-
-# part2 : Str -> U64
-# part2 = |input| {}
+expect part1("[9] [*9] [/2] [1->9] [oct] [bksp]") == 4268
+expect part2("[9] [*9] [/2] [1->9] [oct] [bksp]") == 35332647
