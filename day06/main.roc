@@ -3,100 +3,42 @@ app [main!] { pf: platform "https://github.com/roc-lang/basic-cli/releases/downl
 import pf.Path
 import pf.Stdout
 
-## Graph is an undirected graph of U64 nodes in the range 1..=max_num with a
-## max degree of `Graph.max_degree`.
-Graph := { adjacencies : List(U64), degrees : List(U8) }.{
-	max_degree = 4
+Graph : Dict(U64, List(U64))
 
-	create : U64 -> Graph
-	create = |max_num| {
-		adjacencies: List.repeat(0, max_num * Graph.max_degree),
-		degrees: List.repeat(0, max_num),
-	}
-
-	insert_link : Graph, U64, U64 -> Try(Graph, [InvalidNode])
-	insert_link = |graph, a, b| {
-		[(a, b), (b, a)].fold_try(
-			graph,
-			|g, link| {
-				idx = link.0 - 1
-				degree = g.degrees.get(idx)?
-				Ok({
-					adjacencies: g.adjacencies.set(idx * Graph.max_degree + degree.to_u64(), link.1)?,
-					degrees: g.degrees.set(idx, degree + 1)?,
-				})
-			},
-		).map_err(|OutOfBounds| InvalidNode)
-	}
-
-	neighbors : Graph, U64 -> Try(List(U64), [InvalidNode])
-	neighbors = |graph, a| {
-		degree = graph.degrees.get(a - 1) ? |_| InvalidNode
-		Ok(graph.adjacencies.sublist({ start: (a - 1) * Graph.max_degree, len: degree.to_u64() }))
-	}
-}
-
-parse : Str -> Try(Graph, _)
+parse : Str -> Graph
 parse = |input| {
-	# I wish that Str.split_if existed 😔
-	max_num = input
-		.to_utf8()
-		.split_if(|c| c < '0' or c > '9')
-		.map_try(|digits| digits.map(|d| d - '0') |> U64.from_int_digits)?
-		.max()?
+	parse_line = |line| {
+		{ before, after } = line.split_first("-")?
+		a = U64.from_str(before)?
+		bs = after.split_on(",").map_try(U64.from_str)?
+		Ok({ a, bs })
+	}
+	insert_link = |graph, a, b| graph
+		.update(a, |l| List.append(l ?? [], b) |> Ok)
+		.update(b, |l| List.append(l ?? [], a) |> Ok)
 
-	parsed_lines = input.split_on("\n").map_try(
-		|line| {
-			{ before, after } = line.split_first("-")?
-			a = U64.from_str(before)?
-			bs = after.split_on(",").map_try(U64.from_str)?
-			Ok({ a, bs })
-		},
-	)?
-
-	parsed_lines.fold_try(
-		Graph.create(max_num),
-		|graph, { a, bs }| bs.fold_try(graph, |g, b| g.insert_link(a, b)),
-	)
+	input.split_on("\n")
+		|> List.map(|line| parse_line(line) ?? crash "malformatted file: ${line}")
+		|> List.fold(Dict.empty(), |graph, { a, bs }| bs.fold(graph, |g, b| insert_link(g, a, b)))
 }
 
-untangle : Graph -> Try(List(U64), _)
+untangle : Graph -> List(U64)
 untangle = |graph| {
-	# Because the grid's orientation is naturally uncertain, we initially fix
-	# it by choosing a random corner to put at (0,0) and randomly giving its
-	# neighbors (0,1) and (1,0).
-	corner = 1 + (graph.degrees.find_first_index(|d| d == 2) ?? crash "no corners")
-	edges = match graph.neighbors(corner) {
-		Ok([edge0, edge1]) => (edge0, edge1)
-		a => {
-			dbg a
-			crash "unreachable"
-		}
-	}
-
-	starting_positions = Dict.from_list([
-		(corner, { x: 0, y: 0 }),
-		(edges.0, { x: 1, y: 0 }),
-		(edges.1, { x: 0, y: 1 }),
-	])
-
-	size = graph.degrees.len()
+	size = graph.len()
 	side_len = size.to_f64().sqrt().floor_to_u64_try() ?? crash "perfect square"
-	dbg { size, side_len }
+	on_edge = |pos| pos.x == 0 or pos.x == side_len - 1 or pos.y == 0 or pos.y == side_len - 1
 
 	# Now I need to breadth first search, figure out all the possible neighbors
 	# we haven't seen. Give them possible locations, intersect all the possible locations
 	bfs : List(U64), Dict(U64, { x : U64, y : U64 }) -> Dict(U64, { x : U64, y : U64 })
 	bfs = |frontier, positions| {
 		if (frontier.is_empty()) return positions
-		# For every element in the frontier, find its neighbors + a set of
-		# their possible positions. Then intersect the possible positions with
-		# what is already there. Afterwards, every set should be a single element
-		new_frontier = frontier.fold_try(
+		new_frontier = frontier.fold(
 			Dict.empty(),
 			|dict, node| {
-				pos = positions.get(node)?
-				graph.neighbors(node)?
+				pos = positions.get(node) ?? crash "valid node"
+				neighbors = graph.get(node) ?? crash "valid node"
+				neighbors
 					.drop_if(|n| positions.contains(n))
 					.fold(
 						dict,
@@ -117,51 +59,65 @@ untangle = |graph| {
 							)
 						},
 					)
-					|> Ok
 			},
-		) ?? crash "no errors"
-		dbg { frontier, positions }
+		)
 		bfs(
 			new_frontier.keys(),
 			positions.insert_all(
 				new_frontier.map(
-					|k, possible_pos| match Set.to_list(possible_pos) {
+					|_, possible_pos| match Set.to_list(possible_pos) {
 						[pos] => pos
-						# Around the edges, we cannot fully determine everything.
-						# If we were smart, I would make sure that only a single
-						# node claimed a position, but I can't think of how to do
-						# that. So I'm doing this for now.
-						multiple => multiple.find_first(|pos| pos.x == 0 or pos.x == side_len - 1 or pos.y == 0 or pos.y == side_len - 1) ?? crash "must be edge: ${Str.inspect({ k, multiple })}"
+						multiple => multiple.find_first(on_edge) ?? crash "undetermined only on edges"
 					},
 				),
 			),
 		)
 	}
-	dbg corner
-	bfs([edges.0, edges.1], starting_positions)
-		|> Dict.fold(
-			List.repeat(0, size),
-			|grid, n, pos| {
-				idx = pos.x + pos.y * side_len
-				grid.set(idx, n) ?? crash "valid index"
-			},
+
+	# Because the grid's orientation is naturally uncertain, we initially fix
+	# it by choosing a random corner to put at (0,0) and randomly giving its
+	# neighbors (0,1) and (1,0).
+	positions = match graph.to_list().find_first(|(_, l)| l.len() == 2) {
+		Ok((corner, [edge0, edge1])) => bfs(
+			[edge0, edge1],
+			Dict.from_list([
+				(corner, { x: 0, y: 0 }),
+				(edge0, { x: 1, y: 0 }),
+				(edge1, { x: 0, y: 1 }),
+			]),
 		)
-		|> Ok
+		_ => crash "should be unreachable"
+	}
+	dbg {
+		side_len
+	}
+	Dict.fold(
+		positions,
+		List.repeat(0, size),
+		|grid, n, pos| {
+			idx = pos.x + pos.y * side_len
+			grid.set(idx, n) ?? crash "valid index"
+		},
+	)
 }
 
 part1 = |input| {
-	graph = parse(input) ?? crash "parse"
-	grid = untangle(graph) ?? crash "untangle"
-	dbg grid
-	grid.get(grid.len() // 2) ?? crash "get"
+	graph = parse(input)
+	grid = untangle(graph)
+	grid.get(grid.len() // 2) ?? crash "valid index"
 }
 
-# part2 = |input| solve(input, 1_000_000)
+part2 = |input| {
+	graph = parse(input)
+	grid = untangle(graph)
+	# Rather than reorienting the whole grid, we just virtually flip it
+	"fail"
+}
 
 main! = |_args| {
 	input = Path.read_utf8!("input.txt")?
 	Stdout.line!("Part 1: ${part1(input).to_str()}")?
-	# Stdout.line!("Part 2: ${part2(input).to_str()}")?
+	Stdout.line!("Part 2: ${part2(input).to_str()}")?
 	Ok({})
 }
 
