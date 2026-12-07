@@ -30,51 +30,39 @@ search_graph : Graph, state, Search(state, v) -> v
 search_graph = |graph, state, search| {
 	side_len = side_length(graph)
 	on_edge = |pos| pos.x == 0 or pos.x == side_len - 1 or pos.y == 0 or pos.y == side_len - 1
+	next_positions = |pos| {
+		right = { x: pos.x + 1, y: pos.y }
+		up = { x: pos.x, y: pos.y + 1 }
+		[right, up].keep_if(|p| p.x < side_len and p.y < side_len) |> Set.from_list
+	}
 
 	(corner, edge0, edge1) = match graph.to_list().find_first(|(_, l)| l.len() == 2) {
 		Ok((c, [e0, e1])) => (c, e0, e1)
 		_ => crash "should be unreachable"
 	}
 	var $frontier = [edge0, edge1]
+	var $searcher_state = state
 	var $positions = Dict.from_list([
 		(corner, { x: 0, y: 0 }),
 		(edge0, { x: 1, y: 0 }),
 		(edge1, { x: 0, y: 1 }),
 	])
-	var $searcher_state = state
 
 	while !$frontier.is_empty() {
-		new_frontier = $frontier.fold(
-			Dict.empty(),
-			|dict, node| {
-				pos = $positions.get(node) ?? crash "valid node"
-				neighbors = graph.get(node) ?? crash "valid node"
-				neighbors
-					.drop_if(|n| $positions.contains(n))
-					.fold(
-						dict,
-						|d, n| {
-							var $possible = Set.empty()
-							if pos.x + 1 < side_len {
-								$possible = $possible.insert({ x: pos.x + 1, y: pos.y })
-							}
-							if pos.y + 1 < side_len {
-								$possible = $possible.insert({ x: pos.x, y: pos.y + 1 })
-							}
-							d.update(
-								n,
-								|ps| match ps {
-									Ok(cur) => Ok(Set.intersection(cur, $possible))
-									Err(Missing) => Ok($possible)
-								},
-							)
-						},
-					)
-			},
-		)
+		var $candidates = Dict.empty()
+		for node in $frontier {
+			possible = next_positions($positions.get(node) ?? crash "valid node")
+			neighbors = graph.get(node) ?? crash "valid node"
+			for n in neighbors.drop_if(|n| $positions.contains(n)) {
+				$candidates = $candidates.update(n, |cur| match cur {
+					Ok(c) => Ok(c.intersection(possible))
+					Err(Missing) => Ok(possible)
+				})
+			}
+		}
 
-		$frontier = new_frontier.keys()
-		for (n, possible_pos) in new_frontier {
+		$frontier = $candidates.keys()
+		for (n, possible_pos) in $candidates {
 			pos = match Set.to_list(possible_pos) {
 				[p] => p
 				multiple => multiple.find_first(on_edge) ?? crash "undetermined only on edges"
@@ -97,10 +85,6 @@ part1 = |input| {
 }
 
 orient = |points| {
-	# I can't figure out if there's a smarter way to do this so fuck it we're just
-	# going to try every orientation
-	# |a, b|
-	# |c, d|
 	orientation_matrices = [
 		# rotations
 		{ a: 1, b: 0, c: 0, d: 1 },
@@ -113,7 +97,6 @@ orient = |points| {
 		{ a: 0, b: 1, c: 1, d: 0 },
 		{ a: 0, b: -1, c: -1, d: 0 },
 	]
-
 	known = { l1: { x: 47, y: 30 }, l2: { x: 29, y: 59 }, l3: { x: 56, y: 35 } }
 	offset_of = |a, b| { x: a.x - b.x, y: a.y - b.y }
 	for matrix in orientation_matrices {
@@ -127,6 +110,8 @@ orient = |points| {
 	crash "one orientation must work"
 }
 
+# |a, b|
+# |c, d|
 matmul = |{ a, b, c, d }, { x, y }| { x: a * x + b * y, y: c * x + d * y }
 
 part2 = |input| {
