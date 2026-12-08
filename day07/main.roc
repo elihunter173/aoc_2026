@@ -53,17 +53,17 @@ pluck_term = |expr, name| {
 normalize : Expr -> Expr
 normalize = |expr| expr
 	.sort_with(|(_, term1), (_, term2)| order_term(term1, term2))
-	.fold(
-		[],
-		|norm, next| match (norm.last(), next) {
-			(Ok((c1, Sym(s1))), (c2, Sym(s2))) if s1 == s2 => norm.drop_last(1).append((c1 + c2, Sym(s1)))
-			(Ok((c1, Lit(v1))), (c2, Lit(v2))) => {
-				sum = { x: c1 * v1.x + c2 * v2.x, y: c1 * v1.y + c2 * v2.y }
-				norm.drop_last(1).append((1, Lit(sum)))
+	.fold([], |norm, next| match (norm.last(), next) {
+		(Ok((c1, Sym(s1))), (c2, Sym(s2))) if s1 == s2 => norm.drop_last(1).append((c1 + c2, Sym(s1)))
+		(Ok((c1, Lit(v1))), (c2, Lit(v2))) => {
+			sum = {
+				x: c1 * v1.x + c2 * v2.x,
+				y: c1 * v1.y + c2 * v2.y,
 			}
-			_ => norm.append(next)
-		},
-	)
+			norm.drop_last(1).append((1, Lit(sum)))
+		}
+		_ => norm.append(next)
+	})
 	.drop_if(|(coef, _)| coef == 0)
 
 mul : Dec, Expr -> Expr
@@ -78,15 +78,22 @@ bfs = |defs, queue| match queue.first() {
 			children = defs
 				.keep_oks(|e| pluck_term(e, name))
 				.drop_if(|e| seen.any(|n| pluck_term(e, n).is_ok()))
-				.map(|e| { expr: normalize(others.concat(mul(coef, e))), seen: seen.append(name) })
+				.map(|e| {
+					expr: mul(coef, e).concat(others) |> normalize,
+					seen: seen.append(name),
+				})
 			bfs(defs, queue.drop_at(0).concat(children))
 		}
 		_ => crash "non-normalized expr: ${Str.inspect(expr)}"
 	}
 }
 
-solve_for : List(Expr), Str -> Try(Vec2, [NoSolution])
-solve_for = |defs, name| bfs(defs, [{ expr: [(1, Sym(name))], seen: [] }])
+evaluate : List(Expr), Expr -> Try(Vec2, [NoSolution])
+evaluate = |defs, expr| bfs(defs, [{ expr: normalize(expr), seen: [] }])
+
+part1 = |input| input |> parse |> evaluate([(1, Sym("SHOVEL"))])
+
+part2 = |input| input |> parse |> evaluate([(1, Sym("X"))])
 
 main! = |_args| {
 	input = Path.read_utf8!("input.txt")?
@@ -94,10 +101,6 @@ main! = |_args| {
 	Stdout.line!("Part 2: ${Str.inspect(part2(input))}")?
 	Ok({})
 }
-
-part1 = |input| input |> parse |> solve_for("SHOVEL")
-
-part2 = |input| input |> parse |> solve_for("X")
 
 example =
 	\\A is at 10606,13707
