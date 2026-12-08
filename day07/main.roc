@@ -12,33 +12,25 @@ order_term = |t1, t2| match (t1, t2) {
 	(Sym(_), Lit(_)) => Before
 	(Lit(_), Sym(_)) => After
 	(Lit(_), Lit(_)) => Same
-	(Sym(s1), Sym(s2)) => order_str(s1, s2)
+	(Sym(s1), Sym(s2)) => order_bytes(s1.to_utf8(), s2.to_utf8())
 }
 
 # stdlib doesn't offer string ordering
-order_str : Str, Str -> [Before, Same, After]
-order_str = |s1, s2| {
-	l1 = s1.to_utf8()
-	l2 = s2.to_utf8()
-	for i in 0..<U64.max(l1.len(), l2.len()) {
-		match (l1.get(i), l2.get(i)) {
-			(Ok(c1), Ok(c2)) if c1 < c2 => return Before
-			(Ok(c1), Ok(c2)) if c1 > c2 => return After
-			(Ok(_), Err(_)) => return After
-			(Err(_), Ok(_)) => return Before
-			_ => {}
-		}
-	}
-	Same
+order_bytes : List(U8), List(U8) -> [Before, Same, After]
+order_bytes = |l1, l2| match (l1, l2) {
+	([a, .. as r1], [b, .. as r2]) if a == b => order_bytes(r1, r2)
+	([a, ..], [b, ..]) => if (a < b) Before else After
+	([], []) => Same
+	([], _) => Before
+	(_, []) => After
 }
 
 Expr : List((Dec, Term))
 
 parse : Str -> List(Expr)
 parse = |input| {
-	num = |n| Dec.from_str(n) ?? crash "malformatted number: ${n}"
-	term = |s| match s {
-		"${x},${y}" => Lit({ x: num(x), y: num(y) })
+	term = |s| match s.split_on(",").map(Dec.from_str) {
+		[Ok(x), Ok(y)] => Lit({ x, y })
 		_ => Sym(s)
 	}
 	input.trim().split_on("\n").map(
@@ -55,63 +47,57 @@ pluck_term : Expr, Str -> Try(Expr, [NotFound])
 pluck_term = |expr, name| {
 	idx = expr.find_first_index(|(_, term)| term == Sym(name))?
 	(coef, _) = expr.get(idx) ?? crash "unreachable"
-	# TODO: I think I can drop_swap
 	expr.drop_at(idx).map(|(c, t)| (c / -coef, t)) |> Ok
 }
 
 normalize : Expr -> Expr
-normalize = |expr| {
-	expr
-		.sort_with(|(_, term1), (_, term2)| order_term(term1, term2))
-		.fold(
-			[],
-			|norm, new| match (norm.last(), new) {
-				(Ok((c_old, Sym(s_old))), (c_new, Sym(s_new))) if s_old == s_new => if c_old + c_new == 0 {
-					norm.drop_at(norm.len() - 1)
-				} else {
-					norm.set(norm.len() - 1, (c_old + c_new, Sym(s_old))) ?? crash "unreachable"
-				}
-				(Ok((c_old, Lit(v_old))), (c_new, Lit(v_new))) => {
-					val = {
-						x: c_old * v_old.x + c_new * v_new.x,
-						y: c_old * v_old.y + c_new * v_new.y,
-					}
-					norm.set(norm.len() - 1, (1, Lit(val))) ?? crash "unreachable"
-				}
-				_ => norm.append(new)
-			},
-		)
-}
+normalize = |expr| expr
+	.sort_with(|(_, term1), (_, term2)| order_term(term1, term2))
+	.fold(
+		[],
+		|norm, next| match (norm.last(), next) {
+			(Ok((c1, Sym(s1))), (c2, Sym(s2))) if s1 == s2 => norm.drop_last(1).append((c1 + c2, Sym(s1)))
+			(Ok((c1, Lit(v1))), (c2, Lit(v2))) => {
+				sum = { x: c1 * v1.x + c2 * v2.x, y: c1 * v1.y + c2 * v2.y }
+				norm.drop_last(1).append((1, Lit(sum)))
+			}
+			_ => norm.append(next)
+		},
+	)
+	.drop_if(|(coef, _)| coef == 0)
 
 mul : Dec, Expr -> Expr
 mul = |scalar, expr| expr.map(|(coef, term)| (scalar * coef, term))
 
-bfs : List(Expr), List({ expr : Expr, pending : List(Str) }) -> Try(Vec2, [NoSolution])
+bfs : List(Expr), List({ expr : Expr, seen : List(Str) }) -> Try(Vec2, [NoSolution])
 bfs = |defs, queue| match queue.first() {
 	Err(_) => Err(NoSolution)
-	Ok({ expr, pending }) => {
-		rest = queue.drop_at(0)
-		match expr {
-			[(1, Lit(v))] => Ok(v)
-			[(coef, Sym(name)), .. as others] => {
-				seen = pending.append(name)
-				children = defs
-					.keep_oks(|def| pluck_term(def, name))
-					.drop_if(|def| seen.any(|s| pluck_term(def, s).is_ok()))
-					.map(|def| { expr: normalize(others.concat(mul(coef, def))), pending: seen })
-				bfs(defs, rest.concat(children))
-			}
-			_ => crash "unnormalized expr: ${Str.inspect(expr)}"
+	Ok({ expr, seen }) => match expr {
+		[(1, Lit(v))] => Ok(v)
+		[(coef, Sym(name)), .. as others] => {
+			children = defs
+				.keep_oks(|e| pluck_term(e, name))
+				.drop_if(|e| seen.any(|n| pluck_term(e, n).is_ok()))
+				.map(|e| { expr: normalize(others.concat(mul(coef, e))), seen: seen.append(name) })
+			bfs(defs, queue.drop_at(0).concat(children))
 		}
+		_ => crash "non-normalized expr: ${Str.inspect(expr)}"
 	}
 }
 
-evaluate : List(Expr), Str -> Try(Vec2, [NoSolution])
-evaluate = |defs, name| bfs(defs, [{ expr: [(1, Sym(name))], pending: [] }])
+solve_for : List(Expr), Str -> Try(Vec2, [NoSolution])
+solve_for = |defs, name| bfs(defs, [{ expr: [(1, Sym(name))], seen: [] }])
 
-part1 = |input| input |> parse |> evaluate("SHOVEL")
+main! = |_args| {
+	input = Path.read_utf8!("input.txt")?
+	Stdout.line!("Part 1: ${Str.inspect(part1(input))}")?
+	Stdout.line!("Part 2: ${Str.inspect(part2(input))}")?
+	Ok({})
+}
 
-part2 = |input| input |> parse |> evaluate("X")
+part1 = |input| input |> parse |> solve_for("SHOVEL")
+
+part2 = |input| input |> parse |> solve_for("X")
 
 example =
 	\\A is at 10606,13707
@@ -122,12 +108,5 @@ example =
 	\\SHOVEL is between F and C
 	\\F is at 9960,13817
 	\\D is between E and B
-
-main! = |_args| {
-	input = Path.read_utf8!("input.txt")?
-	Stdout.line!("Part 1: ${Str.inspect(part1(input))}")?
-	Stdout.line!("Part 2: ${Str.inspect(part2(input))}")?
-	Ok({})
-}
 
 expect part1(example) == Ok({ x: 10185, y: 13797 })
