@@ -3,6 +3,8 @@ app [main!] { pf: platform "https://github.com/roc-lang/basic-cli/releases/downl
 import pf.Path
 import pf.Stdout
 
+Pos : { x : I16, y : I16 }
+
 ## Shape must be in row-major order
 Shape := { width : I16, height : I16 }.{
 	iter = |{ width, height, .. }| Iter.custom(
@@ -37,13 +39,17 @@ set_at = |l, shape, pos, v| {
 
 known = 0xF0
 
-up = { bit: 0b1000, shift: 3, direction: (0, -1) }
+Offset : (I16, I16)
 
-down = { bit: 0b0100, shift: 2, direction: (0, 1) }
+Direction : { bit : U8, shift : U8, offset : Offset, edge_offset : Offset }
 
-left = { bit: 0b0010, shift: 1, direction: (-1, 0) }
+up = { bit: 0b1000, shift: 3, offset: (0, -1), edge_offset: (0, -1) }
 
-right = { bit: 0b0001, shift: 0, direction: (1, 0) }
+down = { bit: 0b0100, shift: 2, offset: (0, 1), edge_offset: (0, 1) }
+
+left = { bit: 0b0010, shift: 1, offset: (-1, 0), edge_offset: (-1, 0) }
+
+right = { bit: 0b0001, shift: 0, offset: (1, 0), edge_offset: (0, 0) }
 
 directions = [up, down, left, right]
 
@@ -57,10 +63,23 @@ Cell :: U8.{
 	from_bits = |bits| Cell.(bits.fold(0, U8.bitwise_or))
 
 	to_str : Cell -> Str
-	to_str = |cell| cell_to_char.get(cell).ok_or('.') |> List.single |> Str.from_utf8 ?? crash "invalid utf8"
+	to_str = |cell| {
+		var $bytes = []
+		$bytes = $bytes.append(cell_to_char.get(cell).ok_or('.'))
+		$bytes = $bytes.append(' ')
+		Cell.(bits) = cell
+		for i in (0..<8).iter_rev() {
+			c = if (U8.bitwise_and(bits, U8.shl_wrap(1, i)) != 0) '1' else '0'
+			$bytes = $bytes.append(c)
+		}
+		Str.from_utf8($bytes) ?? crash "invalid utf8"
+	}
 
-	known_bits = |Cell.(cell)| U8.bitwise_and(cell, 0xF0).shr_wrap(4)
-	connected_bits = |Cell.(cell)| U8.bitwise_and(cell, 0x0F)
+	known_bits = |Cell.(bits)| U8.bitwise_and(bits, 0xF0).shr_wrap(4)
+	connected_bits = |Cell.(bits)| U8.bitwise_and(bits, 0x0F)
+
+	connected_to = |cell, dir| U8.bitwise_and(cell.connected_bits(), dir.bit) == dir.bit
+	degree = |cell| U8.count_one_bits(cell.connected_bits())
 
 	compatible_with : Cell, Cell -> Bool
 	compatible_with = |cell1, cell2| {
@@ -93,101 +112,117 @@ cell_to_cost = input_cells.map(|{ cell, cost, .. }| (cell, cost)) |> Dict.from_l
 Edge : [Wall, Connection, Unknown]
 
 Grid := {
-	mode : [Part1, Part2],
 	width : I16,
 	height : I16,
-	horz : List(Edge),
-	vert : List(Edge),
+	edges : List(Edge),
 	# strands[i] == i means the cell is not part of the strand
 	# strands[i] == j means this strand has a cell at i and j
 	# we don't need to update the middle because we don't use it
-	strands : List(Pos),
+	# Strands needs to count the length of the strand
+	strands : List({ end : Pos, len : U64 }),
 }.{
-	horz_shape = |grid| { width: grid.width - 1, height: grid.height }
-	vert_shape = |grid| { width: grid.width, height: grid.height - 1 }
+	edges_shape = |grid| { width: grid.width, height: grid.height * 2 }
 
-	parse : Str, _ -> Try(Grid, _)
-	parse = |input, mode| {
+	parse : Str -> Try((Grid, U64), _)
+	parse = |input| {
 		lines = input.trim().split_on("\n")
 		width_u64 = lines.first().ok_or("").count_utf8_bytes()
 		height_u64 = lines.len()
 
 		width = width_u64.to_i16_try()?
 		height = height_u64.to_i16_try()?
-		horz = List.repeat(Unknown, (width_u64 - 1) * height_u64)
-		vert = List.repeat(Unknown, width_u64 * (height_u64 - 1))
+		edges = List.repeat(Unknown, width_u64 * 2 * height_u64)
 		# Every point maps to itself
-		strands = Shape.iter({ width, height }) |> List.from_iter
+		strands = Shape.iter({ width, height }).map(|end| { end, len: 1 }) |> List.from_iter
 
 		# input includes newlines
 		input_shape = { width: width + 1, height }
 		input_bytes = input.to_utf8()
-		# XXX: Using lists is a hack around not having Iter.fold_try
-		grid = Grid.({ mode, width, height, horz, vert, strands })
-		Shape.iter(grid)
-			|> List.from_iter
-			|> List.fold_try(
-				grid,
-				|g, pos| {
-					c = input_bytes |> get_at(input_shape, pos) ?? crash "must be in bounds"
-					match char_to_cell.get(c) {
-						Ok(cell) => g.set(pos, cell)
-						Err(_) => Ok(g)
+		var $unreachable = 0
+		var $grid = Grid.({ width, height, edges, strands })
+		for pos in Shape.iter($grid) {
+			c = input_bytes |> get_at(input_shape, pos) ?? crash "must be in bounds"
+			if c == '#' {
+				$unreachable = $unreachable + 1
+			}
+			match char_to_cell.get(c) {
+				Ok(cell) => match $grid.set(pos, cell) {
+					Ok((g, loop)) => {
+						$grid = g
+						$unreachable = $unreachable + match loop {
+							Loop(n) => n
+							NoLoop => 0
+						}
 					}
+					Err(_) => {}
+				}
+				Err(_) => {}
+			}
+		}
+		Ok(($grid, $unreachable))
+	}
+
+	edge_pos : Pos, Direction -> Pos
+	edge_pos = |pos, dir| { x: pos.x + dir.edge_offset.0, y: 2 * pos.y + dir.edge_offset.1 }
+
+	insert_at : Grid, Pos, Direction, Edge -> Try((Grid, [NoLoop, Loop(U64)]), [OutOfBounds, InvalidDirection, ConflictingAssignment])
+	insert_at = |grid, pos, dir, want| {
+		join = |strands, shape, a, b| {
+			{ end: ea, len: len1 } = strands |> get_at(shape, a)?
+			{ end: eb, len: len2 } = strands |> get_at(shape, b)?
+			len = len1 + len2
+			next = strands |> set_at(shape, ea, { end: eb, len })? |> set_at(shape, eb, { end: ea, len })?
+			loop = if ea == b {
+				# dbg ("loop", len, { a, b, ea, eb, strands })
+				Loop(len1)
+			} else NoLoop
+			Ok((next, loop))
+		}
+
+		edge_p = Grid.edge_pos(pos, dir)
+		curr = get_at(grid.edges, grid.edges_shape(), edge_p) ?? Wall
+		match (curr, want) {
+			(Unknown, Connection) => {
+				edges = set_at(grid.edges, grid.edges_shape(), edge_p, want)?
+				(strands, loop) = join(grid.strands, grid, pos, { x: pos.x + dir.offset.0, y: pos.y + dir.offset.1 })?
+				Ok(({ ..grid, edges, strands }, loop))
+			}
+			(Unknown, Wall) => {
+				edges = set_at(grid.edges, grid.edges_shape(), edge_p, want)?
+				Ok(({ ..grid, edges }, NoLoop))
+			}
+			(c, w) if c == w => Ok((grid, NoLoop))
+			_ => {
+				# dbg ("update", pos, dir, want, grid.to_str())
+				Err(ConflictingAssignment)
+			}
+		}
+	}
+
+	set : Grid, Pos, Cell -> Try((Grid, [NoLoop, Loop(U64)]), _)
+	set = |grid, pos, cell| directions.fold_try(
+		(grid, NoLoop),
+		|(g, l), dir| {
+			result = g.insert_at(
+				pos,
+				dir,
+				if cell.connected_to(dir) {
+					Connection
+				} else {
+					Wall
 				},
 			)
-	}
-
-	# Helper which just handles strands
-	link : Grid, Pos, Pos -> Try(Grid, _)
-	link = |grid, a, b| {
-		ea = grid.strands |> get_at(grid, a)?
-		eb = grid.strands |> get_at(grid, b)?
-		dbg ("link", { a, b, ea, eb })
-		if (ea == b) return Err(MakesLoop)
-		next = { ..grid, strands: grid.strands |> set_at(grid, ea, eb)? |> set_at(grid, eb, ea)? }
-		match next.insert_at(ea, (eb.x - ea.x, eb.y - ea.x), Wall) {
-			Ok(g) => Ok(g)
-			Err(InvalidDirection) => Ok(next)
-			Err(err) => Err(err)
-		}
-	}
-
-	insert_at : Grid, Pos, (I16, I16), Edge -> Try(Grid, [OutOfBounds, InvalidDirection, ConflictingAssignment, MakesLoop])
-	insert_at = |grid, pos, direction, kind| {
-		dbg ("insert_at", { pos, direction, kind })
-
-		# This is too clever for Part1 so it overly fills in the grid
-		linked = if kind == Connection and grid.mode == Part2 {
-			grid.link(pos, { x: pos.x + direction.0, y: pos.y + direction.1 })?
-		} else {
-			grid
-		}
-
-		update = |edges, shape, p, k| match get_at(edges, shape, p) ?? Wall {
-			Unknown => set_at(edges, shape, p, k)
-			already_set if already_set == k => Ok(edges)
-			_ => Err(ConflictingAssignment)
-		}
-		match direction {
-			(0, -1) => Ok({ ..linked, vert: update(grid.vert, grid.vert_shape(), { x: pos.x, y: pos.y - 1 }, kind)? })
-			(0, 1) => Ok({ ..linked, vert: update(grid.vert, grid.vert_shape(), { x: pos.x, y: pos.y }, kind)? })
-			(-1, 0) => Ok({ ..linked, horz: update(grid.horz, grid.horz_shape(), { x: pos.x - 1, y: pos.y }, kind)? })
-			(1, 0) => Ok({ ..linked, horz: update(grid.horz, grid.horz_shape(), { x: pos.x, y: pos.y }, kind)? })
-			_ => Err(InvalidDirection)
-		}
-	}
-
-	set : Grid, Pos, Cell -> Try(Grid, _)
-	set = |grid, pos, cell| directions.fold_try(
-		grid,
-		|g, dir| {
-			kind = if U8.bitwise_and(cell.connected_bits(), dir.bit) == dir.bit {
-				Connection
-			} else {
-				Wall
+			match result {
+				Ok((g_next, l_next)) => {
+					combined = match (l, l_next) {
+						(Loop(n), Loop(m)) => Loop(n + m)
+						(Loop(n), NoLoop) | (NoLoop, Loop(n)) => Loop(n)
+						(NoLoop, NoLoop) => NoLoop
+					}
+					Ok((g_next, combined))
+				}
+				Err(err) => Err(err)
 			}
-			g.insert_at(pos, dir.direction, kind)
 		},
 	)
 
@@ -199,32 +234,25 @@ Grid := {
 			Connection => 0b1_0001
 			Unknown => 0b0_0000
 		}
-		Cell.from_bits([
-			# XXX: I have to repeat this code a lot. I wonder if I can fix that
-			get_at(grid.vert, grid.vert_shape(), { x: pos.x, y: pos.y - 1 }).ok_or(Wall)
-				|> bit_for
-				|> U8.shl_wrap(up.shift),
-			get_at(grid.vert, grid.vert_shape(), { x: pos.x, y: pos.y }).ok_or(Wall)
-				|> bit_for
-				|> U8.shl_wrap(down.shift),
-			get_at(grid.horz, grid.horz_shape(), { x: pos.x - 1, y: pos.y }).ok_or(Wall)
-				|> bit_for
-				|> U8.shl_wrap(left.shift),
-			get_at(grid.horz, grid.horz_shape(), { x: pos.x, y: pos.y }).ok_or(Wall)
-				|> bit_for
-				|> U8.shl_wrap(right.shift),
-		])
+		Cell.from_bits(
+			directions.map(
+				|dir|
+					get_at(grid.edges, grid.edges_shape(), Grid.edge_pos(pos, dir)).ok_or(Wall)
+						|> bit_for
+						|> U8.shl_wrap(dir.shift),
+			),
+		)
 	}
 
 	to_str : Grid -> Str
 	to_str = |grid| {
 		var $bytes = []
 		for y in 0..<grid.height {
+			$bytes = $bytes.append('\n')
 			for x in 0..<grid.width {
 				cell = grid.get({ x, y })
 				$bytes = $bytes.append(cell_to_char.get(cell) ?? '.')
 			}
-			$bytes = $bytes.append('\n')
 		}
 		Str.from_utf8_lossy($bytes)
 	}
@@ -242,7 +270,7 @@ solve = |grid| {
 				compatible_cells = valid_cells.keep_if(|c| cell.compatible_with(c))
 				match compatible_cells {
 					[solution] => {
-						$grid = $grid.set(pos, solution)?
+						($grid, _) = $grid.set(pos, solution)?
 						$fixed_point = False
 					}
 					_ => {}
@@ -267,53 +295,54 @@ cost = |grid| Shape.iter(grid)
 	.sum()
 
 part1 = |input| {
-	grid = Grid.parse(input, Part1)?
+	(grid, _) = Grid.parse(input)?
 	solved = solve(grid)?
 	Ok(cost(solved))
 }
 
-Pos : { x : I16, y : I16 }
+dfs : Grid, U64, Pos, _ -> Try(Grid, _)
+dfs = |grid, target, pos, from_direction| {
+	# dbg ("dfs", pos, from_direction, grid.to_str())
+	cell = grid.get(pos)
+	for c in valid_cells.keep_if(|c| cell.compatible_with(c)) {
+		for dir in directions.keep_if(|dir| c.connected_to(dir) and dir.offset != from_direction) {
+			# dbg ("checking", pos, cell.to_str(), "with", c.to_str(), "in", dir.offset)
+			# I think I need to jump to the end of the strand
+			next = { x: pos.x + dir.offset.0, y: pos.y + dir.offset.1 }
+			reversed_offset = (dir.offset.0 * -1, dir.offset.1 * -1)
+			# XXX: This copies every iteration. I need to get rid of that copy to run faster...
+			rtn = grid.set(pos, c)
+			# dbg rtn.map_ok(|(_g, loop)| loop)
+			match rtn {
+				# XXX: I'm not counting the loop right
+				Ok((g, Loop(n))) if n >= target => return Ok(g)
+				Ok((g, NoLoop)) => match dfs(g, target, next, reversed_offset) {
+					Ok(x) => return Ok(x)
+					_ => {}
+				}
+				_ => {}
+			}
+		}
+	}
+	Err(NoSolution)
+}
 
-# bfs : U64, List({ grid : Grid, pos : Pos, seen : Set(Pos) }) -> Try(Grid, [NoSolution])
-# bfs = |target, queue| match queue.first() {
-# 	Err(_) => Err(NoSolution)
-# 	Ok({ grid, pos, seen }) => if seen.len() == target - 1 {
-# 		Ok(grid)
-# 	} else {
-# 		dbg grid.to_str()
-# 		cell = grid.get(pos)
-# 		children = valid_cells
-# 			.keep_if(|c| cell.compatible_with(c) |> compatible_with(cell))
-# 			.join_map(
-# 				|(c, offsets)| offsets.map(
-# 					|(dx, dy)| {
-# 						grid: grid.set(pos, c),
-# 						pos: { x: pos.x + dx, y: pos.y + dy },
-# 						seen: seen.insert(pos),
-# 					},
-# 				),
-# 			)
-# 			.drop_if(|child| seen.contains(child.pos))
-# 		bfs(target, queue.drop_at(0).concat(children))
-# 	}
-# }
+part2 = |input| {
+	(grid, unreachable) = Grid.parse(input)?
+	# dbg grid
+	target = grid.width.to_u64_wrap() * grid.height.to_u64_wrap() - unreachable
+	solution = dfs(grid, target, { x: 0, y: 0 }, (0, 0)) ?? crash "no solution"
+	Ok(solution)
+	# Ok(cost(solution))
+}
 
-# part2 = |input| {
-# 	grid = Grid.parse(input)
-# 	cant_hit = input.to_utf8().keep_if(|c| c == '#').len()
-# 	target = I16.to_u64_wrap(grid.width * grid.height) - cant_hit
-# 	solution = bfs(target, [{ grid, pos: { x: 0, y: 0 }, seen: Set.empty() }]) ?? crash "no solution"
-# 	# cost(solution)
-# 	solution
-# }
-
-main! = |_args| {
-	# path = Path.from_os_str(args.first()?)
-	input = Path.read_utf8!("input.txt")?
+main! = |args| {
+	path = Path.from_os_str(args.first()?)
+	input = Path.read_utf8!(path)?
 	Stdout.line!("Part 1: ${Str.inspect(part1(input))}")?
-	# grid = part2(input)
-	# Stdout.write!("\nPart 2 Grid:\n${grid.to_str()}")?
-	# Stdout.line!("Part 2: ${Str.inspect(cost(grid))}")?
+	grid = part2(input)?
+	Stdout.line!("\nPart 2 Grid:${grid.to_str()}")?
+	Stdout.line!("Part 2: ${Str.inspect(cost(grid))}")?
 	Ok({})
 }
 
@@ -326,7 +355,18 @@ example =
 	\\...#..
 
 expect {
-	answer = part1(example)
-	dbg answer
-	answer == Ok(290521)
+	for c in valid_cells {
+		dbg c.to_str()
+	}
+	match part2(example) {
+		Ok(answer) => {
+			dbg "yesss"
+			dbg answer.to_str()
+			dbg cost(answer)
+		}
+		Err(err) => {
+			dbg err
+		}
+	}
+	False
 }
