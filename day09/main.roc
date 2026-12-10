@@ -63,8 +63,8 @@ Grid := {
 
 	set : Grid, _, Cell -> Grid
 	set = |grid, pos, cell| {
-		update = |connections, shape, pos, conn| match get_at(connections, shape, pos) ?? No {
-			Maybe => set_at(connections, shape, pos, conn) ?? crash "invalid pos"
+		update = |connections, shape, p, conn| match get_at(connections, shape, p) ?? No {
+			Maybe => set_at(connections, shape, p, conn) ?? crash "invalid pos"
 			c if c == conn => connections
 			_ => crash "conflicting assignments"
 		}
@@ -111,27 +111,28 @@ compatible_with = |cell1, cell2| {
 		and compatible(cell1.down, cell2.down)
 }
 
-input_cells : List((U8, Cell, I64))
 input_cells = [
-	('#', { up: No, down: No, left: No, right: No }, 0),
-	('|', { up: Yes, down: Yes, left: No, right: No }, 2),
-	('-', { up: No, down: No, left: Yes, right: Yes }, 3),
-	('F', { up: No, down: Yes, left: No, right: Yes }, 5),
-	('7', { up: No, down: Yes, left: Yes, right: No }, 7),
-	('L', { up: Yes, down: No, left: No, right: Yes }, 11),
-	('J', { up: Yes, down: No, left: Yes, right: No }, 13),
+	{ char: '#', cell: { up: No, down: No, left: No, right: No }, offsets: [], cost: 0 },
+	{ char: '|', cell: { up: Yes, down: Yes, left: No, right: No }, offsets: [(0, -1), (0, 1)], cost: 2 },
+	{ char: '-', cell: { up: No, down: No, left: Yes, right: Yes }, offsets: [(-1, 0), (1, 0)], cost: 3 },
+	{ char: 'F', cell: { up: No, down: Yes, left: No, right: Yes }, offsets: [(0, 1), (1, 0)], cost: 5 },
+	{ char: '7', cell: { up: No, down: Yes, left: Yes, right: No }, offsets: [(0, 1), (-1, 0)], cost: 7 },
+	{ char: 'L', cell: { up: Yes, down: No, left: No, right: Yes }, offsets: [(0, -1), (1, 0)], cost: 11 },
+	{ char: 'J', cell: { up: Yes, down: No, left: Yes, right: No }, offsets: [(0, -1), (-1, 0)], cost: 13 },
 ]
 
-char_to_cell = input_cells.map(|(char, cell, _)| (char, cell)) |> Dict.from_list
+char_to_cell = input_cells.map(|{ char, cell, .. }| (char, cell)) |> Dict.from_list
 
-cell_to_char = input_cells.map(|(char, cell, _)| (cell, char)) |> Dict.from_list
+cell_to_char = input_cells.map(|{ char, cell, .. }| (cell, char)) |> Dict.from_list
 
-valid_cells = input_cells.drop_if(|(char, _, _)| char == '#').map(|(_, cell, _)| cell)
+valid_cells = input_cells.drop_if(|{ char, .. }| char == '#').map(|{ cell, .. }| cell)
 
-cell_to_cost = input_cells.map(|(_char, cell, cost)| (cell, cost)) |> Dict.from_list
+cells_to_offset = input_cells.drop_if(|{ char, .. }| char == '#').map(|{ cell, offsets, .. }| (cell, offsets))
 
-solve : Grid -> Grid
-solve = |grid| {
+cell_to_cost = input_cells.map(|{ cell, cost, .. }| (cell, cost)) |> Dict.from_list
+
+solve1 : Grid -> Grid
+solve1 = |grid| {
 	var $grid = grid
 	var $fixed_point = False
 	while !$fixed_point {
@@ -169,14 +170,51 @@ cost = |grid| {
 	$cost
 }
 
-part1 = |input| input |> Grid.parse |> solve |> cost
+part1 = |input| input |> Grid.parse |> solve1 |> cost
 
-part2 = |input| {}
+Pos : { x : I64, y : I64 }
 
-main! = |_args| {
-	input = Path.read_utf8!("input.txt")?
+bfs : U64, List({ grid : Grid, pos : Pos, seen : Set(Pos) }) -> Try(Grid, [NoSolution])
+bfs = |target, queue| match queue.first() {
+	Err(_) => Err(NoSolution)
+	Ok({ grid, pos, seen }) => if seen.len() == target - 1 {
+		Ok(grid)
+	} else {
+		dbg grid.to_str()
+		cell = grid.get(pos)
+		children = cells_to_offset
+			.keep_if(|(c, _)| c |> compatible_with(cell))
+			.join_map(
+				|(c, offsets)| offsets.map(
+					|(dx, dy)| {
+						grid: grid.set(pos, c),
+						pos: { x: pos.x + dx, y: pos.y + dy },
+						seen: seen.insert(pos),
+					},
+				),
+			)
+			.drop_if(|child| seen.contains(child.pos))
+		bfs(target, queue.drop_at(0).concat(children))
+	}
+
+}
+
+part2 = |input| {
+	grid = Grid.parse(input)
+	cant_hit = input.to_utf8().keep_if(|c| c == '#').len()
+	target = I64.to_u64_wrap(grid.width * grid.height) - cant_hit
+	solution = bfs(target, [{ grid, pos: { x: 0, y: 0 }, seen: Set.empty() }]) ?? crash "no solution"
+	# cost(solution)
+	solution
+}
+
+main! = |args| {
+	path = Path.from_os_str(args.first()?)
+	input = Path.read_utf8!(path)?
 	Stdout.line!("Part 1: ${Str.inspect(part1(input))}")?
-	# Stdout.line!("Part 2: ${Str.inspect(part2(input))}")?
+	grid = part2(input)
+	Stdout.write!("\nPart 2 Grid:\n${grid.to_str()}")?
+	Stdout.line!("Part 2: ${Str.inspect(cost(grid))}")?
 	Ok({})
 }
 
